@@ -989,6 +989,12 @@ function dG(){const jA=h7;if(!al||![jA(0x5da),jA(0x24a)][jA(0x2ae)](al[jA(0x284)
 <script>(function(){
 'use strict';
 const PRE='sudal-forge-lobby-r',SLOTS=12,CAP=8,me=Math.random().toString(36).slice(2,10);
+/* 다른 인터넷끼리 연결하려면 TURN 서버가 필요해요. 아래 TURN 배열에 Metered(Open Relay) 무료 계정에서 받은 값을 넣으세요.
+   예) const TURN=[{urls:'turn:standard.relay.metered.ca:443',username:'아이디',credential:'비밀번호'}]; */
+const TURN=[];
+const STUN=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'}];
+const PCFG=()=>({config:{iceServers:STUN.concat(TURN)}});
+let fails=0,rooms=[],scanning=false,manual=false;
 const MAXG=1000000,MAXB=99,WAGERS=[0,100,500,1000],RANGE=150,DUEL_MS=180000;
 const friends=new Map(),muted=new Set(),rl=new Map();
 let peer=null,conns=[],host=false,probe=null,tried=0,lastSay=0,lastSent=0,lastSig='',room=0,unread=0,listSig='';
@@ -1051,6 +1057,7 @@ document.head.appendChild(st);
 const btn=mk('button','btn mp-btn','👥 1');btn.type='button';
 const box=mk('div','mp-box');
 box.innerHTML='<h4><span class="mp-dot" id="mpDot"></span><span id="mpTitle">멀티</span><small id="mpRoom"></small><button type="button" class="mp-x" id="mpClose" aria-label="닫기">✕</button></h4>'
++'<div class="mp-list" id="mpRooms"></div>'
 +'<div class="mp-list" id="mpList"></div>'
 +'<div id="mpLog"></div>'
 +'<div class="mp-emo" id="mpEmo"></div>'
@@ -1062,10 +1069,11 @@ hud.innerHTML='<div class="side"><b>나</b><div class="mp-bar"><i id="mpMy"></i>
 const atk=mk('button','mp-atk','⚔');atk.type='button';atk.setAttribute('aria-label','공격');
 const ov=mk('div','mp-ov');
 document.body.append(btn,box,tbox,abox,hud,atk,ov);
+const roomsEl=box.querySelector('#mpRooms');
 const log=box.querySelector('#mpLog'),inp=box.querySelector('#mpIn'),listEl=box.querySelector('#mpList');
 ['keydown','keyup'].forEach(k=>{box.addEventListener(k,e=>e.stopPropagation());ov.addEventListener(k,e=>e.stopPropagation());});
 const chatOpen=()=>box.style.display==='flex';
-function setOpen(o){box.style.display=o?'flex':'none';btn.style.display=o?'none':'';if(o){unread=0;listSig='';renderList();log.scrollTop=1e9;}}
+function setOpen(o){box.style.display=o?'flex':'none';btn.style.display=o?'none':'';if(o){unread=0;listSig='';renderList();log.scrollTop=1e9;scanRooms();}}
 btn.onclick=()=>setOpen(true);box.querySelector('#mpClose').onclick=()=>setOpen(false);
 const emo=box.querySelector('#mpEmo');
 ['😀','👍','👏','😮','⚔️','🤝'].forEach(e=>{const b=mk('button','mp-b sm');b.type='button';b.textContent=e;b.onclick=()=>say(e);emo.appendChild(b);});
@@ -1106,23 +1114,41 @@ function wire(c){
  if(host&&conns.length>=CAP-1){c.on('open',()=>c.close());return;}
  c.on('open',()=>{conns.push(c);});c.on('data',onData(c));
  c.on('close',()=>{conns=conns.filter(o=>o!==c);});}
-function becomeHost(){host=true;const attempt=i=>{if(i>SLOTS){leave();return;}const p=peer=new Peer(PRE+i);room=i;p.on('connection',wire);
+function becomeHost(){host=true;const attempt=i=>{if(i>SLOTS){leave();return;}const p=peer=new Peer(PRE+i,PCFG());room=i;p.on('connection',wire);
  p.on('error',e=>{if(e.type==='unavailable-id'&&peer===p){try{p.destroy();}catch(x){}attempt(i+1);}});};attempt(1);}
-function joinRoom(i){host=false;room=i;const p=peer=new Peer();p.on('open',()=>wire(p.connect(PRE+i,{reliable:true})));p.on('error',()=>{if(peer===p)leave();});}
-function lobby(){if(probe)return;tried=Date.now();load(()=>{leave();const p=probe=new Peer(),found=[];let done=false;
+function joinRoom(i){host=false;room=i;const p=peer=new Peer(undefined,PCFG());let ok=false;p.on('open',()=>{const c=p.connect(PRE+i,{reliable:true});c.on('open',()=>{ok=true;fails=0;});wire(c);});p.on('error',()=>{if(peer===p){fails++;leave();}});
+ setTimeout(()=>{if(peer===p&&!ok){fails++;leave();}},12000);}
+function lobby(){if(probe)return;manual=false;tried=Date.now();load(()=>{leave();const p=probe=new Peer(undefined,PCFG()),found=[];let done=false;
  const finish=()=>{if(done)return;done=true;if(probe===p)probe=null;try{p.destroy();}catch(e){}found.length?joinRoom(Math.min(...found)):becomeHost();};
  p.on('error',e=>{if(e.type!=='peer-unavailable'&&!done){done=true;if(probe===p)probe=null;tried=Date.now();}});
  p.on('open',()=>{for(let i=1;i<=SLOTS;i++){const c=p.connect(PRE+i,{metadata:{probe:true}});c.on('data',d=>{if(d&&Number(d.n)<CAP)found.push(i);});}setTimeout(finish,2500);});});}
+
+/* ---------- 방 목록 ---------- */
+function scanRooms(){load(()=>{if(scanning)return;scanning=true;const p=new Peer(undefined,PCFG()),res=[];let done=false;
+ const fin=()=>{if(done)return;done=true;scanning=false;try{p.destroy();}catch(e){}rooms=res.sort((a,b)=>a.i-b.i);renderRooms();};
+ p.on('error',e=>{if(e.type!=='peer-unavailable')fin();});
+ p.on('open',()=>{for(let i=1;i<=SLOTS;i++){const c=p.connect(PRE+i,{metadata:{probe:true}});c.on('data',d=>{if(d&&Number.isFinite(+d.n))res.push({i,n:+d.n});});}setTimeout(fin,2500);});
+ setTimeout(fin,6000);renderRooms();});}
+function joinManual(i){manual=true;tried=Date.now()+5000;fails=0;leave();joinRoom(i);setTimeout(scanRooms,3000);}
+function createRoom(){manual=true;tried=Date.now()+5000;leave();becomeHost();setTimeout(scanRooms,3000);}
+function renderRooms(){roomsEl.textContent='';
+ const h=mk('div','mp-row');const t=mk('b');t.textContent='방 목록'+(scanning?' (찾는 중…)':'');h.appendChild(t);
+ const rf=mk('button','mp-b sm');rf.type='button';rf.textContent='↻';rf.title='새로고침';rf.onclick=scanRooms;
+ const nw=mk('button','mp-b sm go');nw.type='button';nw.textContent='새 방';nw.title='새 방 만들기';nw.onclick=createRoom;h.append(rf,nw);roomsEl.appendChild(h);
+ if(!rooms.length&&!scanning){const e=mk('div','mp-row');e.style.color='#8c7355';e.textContent='열린 방이 없어요';roomsEl.appendChild(e);}
+ for(const r of rooms){const row=mk('div','mp-row');const b=mk('b');b.textContent='방 '+r.i+' · '+r.n+'/'+CAP;row.appendChild(b);
+  const here=r.i===room;const j=mk('button','mp-b sm'+(here?'':' ok'));j.type='button';j.textContent=here?'현재':'입장';j.disabled=here||r.n>=CAP;j.onclick=()=>joinManual(r.i);row.appendChild(j);roomsEl.appendChild(row);}}
+setInterval(()=>{if(chatOpen()&&!scanning)scanRooms();},10000);
 
 /* ---------- 내 정보 전송 / 연결 상태 ---------- */
 setInterval(()=>{const s=S();if(!s)return;const now=Date.now(),h=H();
  if(conns.length){const sig=[s.x|0,s.y|0,s.dir,s.moving?1:0,s.weapon,s.armor,s.scene,s.zone].join();
   if(sig!==lastSig||now-lastSent>800){lastSig=sig;lastSent=now;send({id:me,nick:nick(),x:s.x,y:s.y,dir:s.dir,moving:s.moving,weapon:s.weapon,armor:s.armor,scene:s.scene,zone:s.zone,lv:h?num(h.p().lv,0,999):0});}}
  const alive=host?(peer&&!peer.destroyed&&!peer.disconnected):conns.some(c=>c.open);
- if(!probe&&now-tried>8000){if(!alive)lobby();else if(host&&!conns.length&&room>1&&now-tried>10000+Math.random()*4000)lobby();}
+ if(!probe&&now-tried>8000){if(!alive)lobby();else if(!manual&&host&&!conns.length&&room>1&&now-tried>10000+Math.random()*4000)lobby();}
  const bh='👥 '+(friends.size+1)+(unread?'<span class="mp-badge">'+unread+'</span>':'');if(btn._h!==bh){btn._h=bh;btn.innerHTML=bh;}
  const dot=box.querySelector('#mpDot');dot.className='mp-dot'+(alive?' on':'');
- box.querySelector('#mpRoom').textContent=alive?('방 '+room+' · '+(friends.size+1)+'/'+CAP+(host?' · 방장':'')):'연결 중…';
+ box.querySelector('#mpRoom').textContent=(!alive&&fails>=2)?('연결 실패 '+fails+'회 · 다른 인터넷은 TURN 설정 필요'):alive?('방 '+room+' · '+(friends.size+1)+'/'+CAP+(host?' · 방장':'')):'연결 중…';
  const r=store.get('sudal-pvp')||{w:0,l:0};box.querySelector('#mpRec').textContent='⚔ 결투 전적: '+(r.w|0)+'승 '+(r.l|0)+'패';
  renderList();
 },100);
